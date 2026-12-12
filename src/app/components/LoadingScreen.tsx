@@ -1,13 +1,22 @@
 import { motion } from 'motion/react';
-import { Loader2, Search, Database } from 'lucide-react';
+import { Database } from 'lucide-react';
+import { MSG_SEARCHING_DOCUMENT } from '@/lib/messages';
 
 interface LoadingScreenProps {
   message?: string;
+  /** Qué se está haciendo; por defecto, la búsqueda del documento. */
+  detail?: string;
 }
 
-export function LoadingScreen({ message = 'Consultando base de datos...' }: LoadingScreenProps) {
+export function LoadingScreen({
+  message = MSG_SEARCHING_DOCUMENT,
+  detail = 'Verificando cédula',
+}: LoadingScreenProps) {
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-slate-100 flex items-center justify-center p-6">
+    <div
+      role="status"
+      className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-slate-100 flex items-center justify-center p-6"
+    >
       <motion.div
         initial={{ opacity: 0, scale: 0.9 }}
         animate={{ opacity: 1, scale: 1 }}
@@ -28,7 +37,7 @@ export function LoadingScreen({ message = 'Consultando base de datos...' }: Load
             transition={{ duration: 1.5, repeat: Infinity }}
             className="absolute inset-2 bg-green-100 rounded-full flex items-center justify-center"
           >
-            <Database className="w-8 h-8 text-green-600" />
+            <Database className="w-8 h-8 text-green-600" aria-hidden="true" />
           </motion.div>
         </div>
 
@@ -44,12 +53,13 @@ export function LoadingScreen({ message = 'Consultando base de datos...' }: Load
               animate={{ opacity: [0.5, 1, 0.5] }}
               transition={{ duration: 1.5, repeat: Infinity }}
             >
-              Verificando cédula
+              {detail}
             </motion.div>
             <motion.div
               animate={{ opacity: [0, 1, 0] }}
               transition={{ duration: 1.5, repeat: Infinity }}
               className="flex gap-1"
+              aria-hidden="true"
             >
               <span>.</span>
               <span>.</span>

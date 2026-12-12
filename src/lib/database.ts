@@ -1,225 +1,148 @@
-import { User, AttendanceSession } from '@/types';
+/**
+ * Cliente tipado de la API de asistencia. Solo llama a rutas que existen en el
+ * contrato (`CLAUDE.md` de la carpeta raíz):
+ *
+ *   GET  /api/users/find/{nationalId}  → UserResponse | 404
+ *   POST /api/users                    → 201 UserResponse
+ *   POST /api/attendance               → 201 AttendanceResponse
+ *
+ * Los catálogos están en `catalogs.ts`.
+ */
+import type { Attendance, AttendanceRequest, CreateUserRequest, User } from '@/types';
+import { ApiError, getJson, isRecord, postJson, type RequestOptions } from '@/lib/http';
+import { parseRole } from '@/lib/roles';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string) || '';
-
-export class ApiErrorWithFields extends Error {
-  constructor(
-    message: string,
-    public fieldErrors?: Record<string, string>
-  ) {
-    super(message);
-    this.name = 'ApiErrorWithFields';
-  }
+function invalidResponse(): ApiError {
+  return new ApiError('invalid-response', 'Respuesta inesperada del servidor');
 }
 
-async function handleJsonResponse<T>(res: Response): Promise<T> {
-  const contentType = res.headers.get('content-type') || '';
-  const text = await res.text();
-
-  if (!res.ok) {
-    console.error(`API error ${res.status} (${res.url}) — content-type: ${contentType}`, text);
-    try {
-      const parsed = JSON.parse(text);
-      const msg = parsed && (parsed.message || parsed.error || parsed.msg) ? (parsed.message || parsed.error || parsed.msg) : text;
-      
-      // Si hay fieldErrors, lanzar una excepción especial que los incluya
-      if (parsed.fieldErrors && typeof parsed.fieldErrors === 'object') {
-        throw new ApiErrorWithFields(msg, parsed.fieldErrors);
-      }
-      
-      throw new Error(msg);
-    } catch (e) {
-      // Si ya es un Error procesado (ApiErrorWithFields o Error con mensaje extraído), relanzarlo tal cual
-      if (e instanceof ApiErrorWithFields || e instanceof Error) {
-        throw e;
-      }
-      // Solo relanzar el JSON completo si hubo otro tipo de excepción
-      throw new Error(text);
-    }
-  }
-
-  if (!contentType.includes('application/json')) {
-    console.warn(`Expected JSON but got ${contentType} from ${res.url}`, text);
-  }
-
+/**
+ * Resultado de un POST que la API aceptó (2xx): el objeto de la respuesta, o
+ * null si el cuerpo llegó vacío o no es el JSON esperado (por ejemplo, si un
+ * intermediario lo alteró). En ese caso el registro SÍ quedó guardado, así que
+ * no se trata como un fallo: repetir el envío lo duplicaría.
+ */
+async function postAccepted(
+  path: string,
+  body: unknown,
+  options: RequestOptions,
+): Promise<Record<string, unknown> | null> {
   try {
-    return JSON.parse(text) as T;
-  } catch (err) {
-    console.error(`Failed parsing JSON from ${res.url}`, text);
-    throw new Error('API_ERROR');
+    const raw = await postJson(path, body, options);
+    return isRecord(raw) ? raw : null;
+  } catch (error) {
+    // `invalid-response` solo se produce con una respuesta 2xx que no es JSON
+    if (error instanceof ApiError && error.kind === 'invalid-response') return null;
+    throw error;
   }
 }
 
-export const database = {
-  getUserByCedula: async (cedula: string): Promise<User | null> => {
-    const res = await fetch(`${API_BASE}/api/users/find/${encodeURIComponent(cedula)}`);
-    if (res.status === 404) return null;
-    const data = await handleJsonResponse<any>(res);
+function textOrNull(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
 
-    // Normalize backend UserResponse to frontend `User` shape
-    const fullName: string = data.fullName || '';
-    const nameParts = fullName.trim().split(/\s+/).filter(Boolean);
-    const firstName = nameParts.length > 0 ? nameParts[0] : (data.firstName || '');
-    const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : (data.lastName || '');
-
-    const user: User = {
-      cedula: data.nationalId || data.cedula || cedula,
-      nationalId: data.nationalId || data.cedula || cedula,
-      firstName: firstName,
-      lastName: lastName,
-      fullName: fullName || `${firstName} ${lastName}`.trim(),
-      email: data.email || '',
-      phone: data.phone || '',
-      role: (data.role || 'Invitado') as User['role'],
-      career: data.career || undefined,
-      department: data.department || undefined,
-      sede: data.campus || undefined,
-      academicProgram: data.academicProgram || undefined,
-      semester: data.semester ? String(data.semester) : undefined,
-      semesterNumber: data.semester || undefined,
-      campus: data.campus || undefined,
-      createdAt: data.createdAt || new Date().toISOString()
-    };
-
-    return user;
-  },
-
-  createUser: async (payload: any): Promise<User> => {
-    const body: any = {
-      nationalId: payload.cedula || payload.nationalId,
-      firstName: payload.firstName,
-      lastName: payload.lastName,
-      email: payload.email,
-      phone: payload.phone,
-    };
-
-    if (payload.campusId) body.campusId = Number(payload.campusId);
-    if (payload.academicProgramId) body.academicProgramId = Number(payload.academicProgramId);
-    if (payload.semester) body.semester = Number(payload.semester);
-    if (payload.roleAccessCode) body.roleAccessCode = payload.roleAccessCode;
-
-    console.log('createUser payload ->', body);
-    const res = await fetch(`${API_BASE}/api/users`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const data = await handleJsonResponse<any>(res);
-
-    // Map backend response to frontend `User`
-    const fullName: string = data.fullName || '';
-    const nameParts = fullName.trim().split(/\s+/).filter(Boolean);
-    const firstName = nameParts.length > 0 ? nameParts[0] : (data.firstName || payload.firstName || '');
-    const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : (data.lastName || payload.lastName || '');
-
-    const user: User = {
-      cedula: data.nationalId || data.cedula || payload.cedula || '',
-      nationalId: data.nationalId || data.cedula || payload.cedula || '',
-      firstName,
-      lastName,
-      fullName: fullName || `${firstName} ${lastName}`.trim(),
-      email: data.email || payload.email || '',
-      phone: data.phone || payload.phone || '',
-      role: (data.role || payload.role || 'Invitado') as User['role'],
-      career: data.career || undefined,
-      department: data.department || undefined,
-      sede: data.campus || undefined,
-      academicProgram: data.academicProgram || undefined,
-      semester: data.semester ? String(data.semester) : (payload.semester ? String(payload.semester) : undefined),
-      semesterNumber: data.semester || undefined,
-      campus: data.campus || undefined,
-      createdAt: data.createdAt || new Date().toISOString()
-    };
-
-    return user;
-  },
-
-  // Fetch master data
-  getCampuses: async (): Promise<Array<{ id: number; name: string }>> => {
-    const res = await fetch(`${API_BASE}/api/campuses`);
-    return await handleJsonResponse<Array<{ id: number; name: string }>>(res);
-  },
-
-  getAcademicPrograms: async (): Promise<Array<{ id: number; name: string }>> => {
-    const res = await fetch(`${API_BASE}/api/academic-programs`);
-    return await handleJsonResponse<Array<{ id: number; name: string }>>(res);
-  },
-
-  getServiceTypes: async (): Promise<Array<{ id: number; name: string }>> => {
-    const res = await fetch(`${API_BASE}/api/service-types`);
-    return await handleJsonResponse<Array<{ id: number; name: string }>>(res);
-  },
-
-  getAccompanimentCourses: async (): Promise<Array<{ id: number; name: string }>> => {
-    const res = await fetch(`${API_BASE}/api/accompaniment-courses`);
-    return await handleJsonResponse<Array<{ id: number; name: string }>>(res);
-  },
-
-  updateUser: async (cedula: string, updates: Partial<User>): Promise<User | null> => {
-    try {
-      const res = await fetch(`${API_BASE}/api/users/${encodeURIComponent(cedula)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updates),
-      });
-      if (res.status === 404) return null;
-      return await handleJsonResponse<User>(res);
-    } catch (err) {
-      console.error('updateUser error', err);
-      return null;
-    }
-  },
-
-  getAllUsers: async (): Promise<User[]> => {
-    const res = await fetch(`${API_BASE}/api/users`);
-    return await handleJsonResponse<User[]>(res);
-  },
-
-  // Session operations
-  createSession: async (session: AttendanceSession): Promise<AttendanceSession> => {
-    const res = await fetch(`${API_BASE}/api/attendance`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(session),
-    });
-    return await handleJsonResponse<AttendanceSession>(res);
-  },
-
-  // New: create attendance using backend DTO expected by the API
-  createAttendance: async (payload: any): Promise<any> => {
-    const body = {
-      nationalId: payload.nationalId,
-      serviceTypeId: Number(payload.serviceTypeId),
-      accompanimentCourseId: payload.accompanimentCourseId ? Number(payload.accompanimentCourseId) : undefined,
-      estimatedHours: payload.estimatedHours,
-      authorization: Boolean(payload.authorization),
-      comments: payload.comments
-    };
-    const res = await fetch(`${API_BASE}/api/attendance`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    return await handleJsonResponse<any>(res);
-  },
-
-  getAllSessions: async (): Promise<AttendanceSession[]> => {
-    const res = await fetch(`${API_BASE}/api/attendance`);
-    return await handleJsonResponse<AttendanceSession[]>(res);
-  },
-
-  getSessionsByCedula: async (cedula: string): Promise<AttendanceSession[]> => {
-    try {
-      const sessions = await database.getAllSessions();
-      return sessions.filter(s => s.cedula === cedula);
-    } catch (err) {
-      console.error('getSessionsByCedula error', err);
-      return [];
-    }
-  },
-
-  // Utility: backend may not support clearing everything — keep as no-op
-  clearAllData: async (): Promise<void> => {
-    return;
+function numberOrNull(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
   }
-};
+  return null;
+}
+
+/**
+ * Único mapeo de `UserResponse` al modelo `User`. Tolera `campus`,
+ * `academicProgram`, `semester` y `createdAt` nulos o ausentes, y traduce el
+ * rol en mayúsculas al tipo `Role`.
+ */
+export function mapUser(raw: unknown, fallbackNationalId = ''): User {
+  if (!isRecord(raw)) throw invalidResponse();
+  return {
+    nationalId: textOrNull(raw.nationalId) ?? fallbackNationalId,
+    fullName: textOrNull(raw.fullName) ?? '',
+    email: textOrNull(raw.email) ?? '',
+    phone: textOrNull(raw.phone) ?? '',
+    campus: textOrNull(raw.campus),
+    academicProgram: textOrNull(raw.academicProgram),
+    semester: numberOrNull(raw.semester),
+    role: parseRole(raw.role),
+    createdAt: textOrNull(raw.createdAt),
+  };
+}
+
+/** `createdAt` llega como ISO-8601; se acepta también un instante numérico (segundos o milisegundos). */
+function instantOrNull(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const millis = value < 1e11 ? value * 1000 : value;
+    return new Date(millis).toISOString();
+  }
+  return textOrNull(value);
+}
+
+/**
+ * Mapeo de `AttendanceResponse`. El campo `user` de la respuesta se ignora
+ * (la API actual devuelve ahí la entidad completa). El código que ve el
+ * usuario es `sessionCode`; si no llega queda en null y nunca se inventa.
+ */
+export function mapAttendance(raw: unknown): Attendance {
+  if (!isRecord(raw)) throw invalidResponse();
+  return {
+    sessionCode: textOrNull(raw.sessionCode),
+    serviceType: textOrNull(raw.serviceType),
+    accompanimentCourse: textOrNull(raw.accompanimentCourse),
+    estimatedHours: numberOrNull(raw.estimatedHours),
+    comments: textOrNull(raw.comments),
+    createdAt: instantOrNull(raw.createdAt),
+  };
+}
+
+/**
+ * Busca un usuario por documento. Devuelve null si la API responde que no
+ * existe. Un 404 que no viene de la API (por ejemplo de un proxy mientras el
+ * servicio no está disponible) se propaga como error, para no mandar a
+ * registrarse a alguien que ya tiene perfil.
+ */
+export async function findUser(
+  nationalId: string,
+  options: RequestOptions = {},
+): Promise<User | null> {
+  try {
+    const raw = await getJson(`/api/users/find/${encodeURIComponent(nationalId)}`, options);
+    return mapUser(raw, nationalId);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404 && error.fromApi) return null;
+    throw error;
+  }
+}
+
+/**
+ * Registra un usuario y devuelve el que resuelve la API (con el rol asignado
+ * por el servidor). Si la API lo aceptó pero la respuesta no se pudo leer, el
+ * usuario ya existe: se consulta por su documento para seguir el flujo.
+ */
+export async function createUser(
+  request: CreateUserRequest,
+  options: RequestOptions = {},
+): Promise<User> {
+  const raw = await postAccepted('/api/users', request, options);
+  if (raw) return mapUser(raw, request.nationalId);
+
+  const created = await findUser(request.nationalId, options);
+  if (!created) throw invalidResponse();
+  return created;
+}
+
+/**
+ * Registra una asistencia. Si la API la aceptó pero la respuesta no se pudo
+ * leer, devuelve la asistencia sin datos (la confirmación muestra "-" en el
+ * código, la fecha y la hora) en vez de un error.
+ */
+export async function createAttendance(
+  request: AttendanceRequest,
+  options: RequestOptions = {},
+): Promise<Attendance> {
+  const raw = await postAccepted('/api/attendance', request, options);
+  return mapAttendance(raw ?? {});
+}

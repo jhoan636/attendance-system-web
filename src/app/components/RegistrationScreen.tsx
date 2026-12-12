@@ -1,341 +1,172 @@
-import { useState, useEffect } from "react";
-import { motion } from "motion/react";
+import { useState, type FormEvent } from 'react';
+import { motion } from 'motion/react';
+import { ArrowRight, AlertTriangle } from 'lucide-react';
+import type { CreateUserRequest, Role } from '@/types';
+import { firstInvalidField } from '@/lib/forms';
+import { ApiError, type RequestOptions } from '@/lib/http';
+import { MSG_CONNECTING } from '@/lib/messages';
 import {
-  UserPlus,
-  Briefcase,
-  GraduationCap,
-  User,
-  Users,
-  ArrowRight,
-  AlertCircle,
-  AlertTriangle,
-} from "lucide-react";
-import { UserRole, User as UserType } from "@/types";
-import { database, ApiErrorWithFields } from '@/lib/database';
+  buildCreateUserRequest,
+  EMPTY_REGISTRATION_FORM,
+  FIELD_MAX_LENGTH,
+  describeServerFieldErrors,
+  mapServerFieldErrors,
+  requiresAcademicProgram,
+  requiresAccessCode,
+  requiresSemester,
+  validateRegistration,
+  type RegistrationErrors,
+  type RegistrationField,
+  type RegistrationForm,
+} from '@/lib/registration';
+import { roleLabel } from '@/lib/roles';
+import { useCatalog } from '@/app/hooks/useCatalog';
+import { useScreenStart } from '@/app/hooks/useScreenStart';
+import { BackButton } from '@/app/components/BackButton';
+import { CatalogNotice } from '@/app/components/CatalogNotice';
+import {
+  FieldError,
+  FieldLabel,
+  fieldClass,
+  fieldErrorProps,
+  focusInvalidField,
+  primaryButtonClass,
+} from '@/app/components/FormField';
+import { StepIndicator } from '@/app/components/StepIndicator';
+import { RoleSelectionStep } from '@/app/components/RoleSelectionStep';
 
 interface RegistrationScreenProps {
   cedula: string;
-  onRegister: (user: Omit<UserType, "createdAt">) => Promise<void>;
+  /**
+   * Registra al usuario. Si la API rechaza campos concretos, lanza un
+   * `ApiError` con `fieldErrors` para marcarlos en el formulario; el resto de
+   * errores los muestra quien implementa esta función.
+   */
+  onRegister: (request: CreateUserRequest, options: RequestOptions) => Promise<void>;
+  /** Vuelve a la pantalla de documento (la cédula escrita no era la correcta). */
+  onCancel: () => void;
 }
 
-export function RegistrationScreen({
-  cedula,
-  onRegister,
-}: RegistrationScreenProps) {
-  const [step, setStep] = useState<"role" | "details">("role");
-  const [selectedRole, setSelectedRole] =
-    useState<UserRole | null>(null);
-  const initialFormData = {
-    firstName: "",
-    lastName: "",
-    email: "",
-    phone: "",
-    academicProgramId: "",
-    department: "",
-    campusId: "",
-    semester: "",
-    roleAccessCode: "",
-  } as const;
+/** Identificador en pantalla de cada campo, en el orden en que aparecen. */
+const FIELD_IDS: Record<RegistrationField, string> = {
+  firstName: 'firstName',
+  lastName: 'lastName',
+  email: 'email',
+  phone: 'phone',
+  campusId: 'campus',
+  academicProgramId: 'program',
+  semester: 'semester',
+  roleAccessCode: 'roleAccessCode',
+};
+const FIELD_ORDER = Object.keys(FIELD_IDS) as RegistrationField[];
 
-  const [formData, setFormData] = useState(() => ({ ...initialFormData }));
-  const [errors, setErrors] = useState<Record<string, string>>(
-    {},
-  );
-  const [serverError, setServerError] = useState<string>("");
+/** Lleva el foco al primer campo con error para corregirlo sin buscarlo. */
+function focusFirstInvalid(errors: RegistrationErrors) {
+  const field = firstInvalidField(errors, FIELD_ORDER);
+  if (field) focusInvalidField(FIELD_IDS[field]);
+}
+
+export function RegistrationScreen({ cedula, onRegister, onCancel }: RegistrationScreenProps) {
+  // Sin rol elegido se muestra el paso de elegirlo; con rol, el de los datos
+  const [selectedRole, setSelectedRole] = useState<Role | null>(null);
+  const [formData, setFormData] = useState<RegistrationForm>(EMPTY_REGISTRATION_FORM);
+  const [errors, setErrors] = useState<RegistrationErrors>({});
+  const [serverError, setServerError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isWaiting, setIsWaiting] = useState(false);
+  // Al pasar de elegir rol a los datos: arriba y con foco en el título
+  const titleRef = useScreenStart(selectedRole);
 
-  const roles: {
-    value: UserRole;
-    label: string;
-    icon: any;
-    color: string;
-    description: string;
-  }[] = [
-      {
-        value: "Profesor",
-        label: "Profesor",
-        icon: Briefcase,
-        color: "from-purple-500 to-purple-600",
-        description: "Miembro de la facultad o instructor",
-      },
-      {
-        value: "Monitor",
-        label: "Monitor",
-        icon: User,
-        color: "from-blue-500 to-blue-600",
-        description: "Asistente de enseñanza o monitor rizoma",
-      },
-      {
-        value: "Estudiante",
-        label: "Estudiante",
-        icon: GraduationCap,
-        color: "from-green-500 to-green-600",
-        description: "Estudiante matriculado",
-      },
-      {
-        value: "Invitado",
-        label: "Invitado",
-        icon: Users,
-        color: "from-yellow-500 to-yellow-600",
-        description: "Persona invitada a la actividad",
-      },
-    ];
+  // Normalmente ya están en caché: se piden al cargar la pantalla de documento.
+  const campuses = useCatalog('campuses');
+  const programs = useCatalog('academicPrograms');
 
-  const handleRoleSelect = (role: UserRole) => {
-    setSelectedRole(role);
-    // Reset the whole form when switching role to avoid stale values
-    setFormData({ ...initialFormData });
+  const resetForm = () => {
+    setFormData(EMPTY_REGISTRATION_FORM);
     setErrors({});
-    setTimeout(() => setStep("details"), 300);
   };
 
-  const [campuses, setCampuses] = useState<Array<{ id: number; name: string }>>([]);
-  const [programs, setPrograms] = useState<Array<{ id: number; name: string }>>([]);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const c = await database.getCampuses();
-        setCampuses(c || []);
-      } catch (e) {
-        console.error('Error loading campuses', e);
-      }
-      try {
-        const p = await database.getAcademicPrograms();
-        setPrograms(p || []);
-      } catch (e) {
-        console.error('Error loading programs', e);
-      }
-    })();
-  }, []);
-
-  const validateForm = (): boolean => {
-    const newErrors: Record<string, string> = {};
-
-    if (!formData.firstName.trim())
-      newErrors.firstName = "El nombre es requerido";
-    if (!formData.lastName.trim())
-      newErrors.lastName = "El apellido es requerido";
-    if (!formData.email.trim()) {
-      newErrors.email = "El correo es requerido";
-    } else if (
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)
-    ) {
-      newErrors.email = "Formato de correo inválido";
-    }
-    if (!formData.phone.trim()) {
-      newErrors.phone = "El teléfono es requerido";
-    } else if (
-      !/^\d{10,15}$/.test(formData.phone.replace(/\D/g, ""))
-    ) {
-      newErrors.phone =
-        "Número de teléfono inválido (10-15 dígitos)";
-    }
-
-    // Campus required for all roles
-    if (!formData.campusId.trim()) {
-      newErrors.campusId = "La sede es requerida";
-    }
-
-    // Academic program required for Estudiante, Monitor, Profesor
-    if (
-      (selectedRole === "Estudiante" ||
-        selectedRole === "Monitor" ||
-        selectedRole === "Profesor") &&
-      !formData.academicProgramId.trim()
-    ) {
-      newErrors.academicProgramId = "La carrera/programa es requerida";
-    }
-
-    // Semester required for Estudiante and Monitor
-    if (
-      (selectedRole === "Estudiante" || selectedRole === "Monitor") &&
-      !formData.semester.trim()
-    ) {
-      newErrors.semester = "El semestre es requerido";
-    } else if (
-      (selectedRole === "Estudiante" || selectedRole === "Monitor") &&
-      !/^\d+$/.test(formData.semester.trim())
-    ) {
-      newErrors.semester = "El semestre debe ser un número entero";
-    }
-
-    // Role access code required for Profesor, Monitor (not for Invitado)
-    if (
-      (selectedRole === "Profesor" || selectedRole === "Monitor") &&
-      !formData.roleAccessCode.trim()
-    ) {
-      newErrors.roleAccessCode = "El código de acceso es requerido";
-    }
-
-    // Additional check to ensure semester is a valid integer between 1 and 10 if provided
-    const sem = Number(formData.semester.trim());
-    if ((selectedRole === "Estudiante" || selectedRole === "Monitor") && formData.semester.trim()) {
-      if (!Number.isInteger(sem)) {
-        newErrors.semester = "El semestre debe ser un número entero";
-      } else if (sem < 1 || sem > 10) {
-        newErrors.semester = "El semestre debe estar entre 1 y 10";
-      }
-    }
-
-    setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
-
-
+  const handleRoleSelect = (role: Role) => {
+    // Reset the whole form when switching role to avoid stale values
+    resetForm();
+    setSelectedRole(role);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedRole || !validateForm()) return;
+    if (!selectedRole || isSubmitting) return;
 
-    setServerError("");
+    const validationErrors = validateRegistration(formData, selectedRole);
+    setErrors(validationErrors);
+    if (Object.keys(validationErrors).length > 0) {
+      focusFirstInvalid(validationErrors);
+      return;
+    }
+
+    setServerError('');
     setIsSubmitting(true);
-
-    const user: Omit<UserType, "createdAt"> = {
-      cedula,
-      firstName: formData.firstName.trim(),
-      lastName: formData.lastName.trim(),
-      email: formData.email.trim(),
-      phone: formData.phone.trim(),
-      role: selectedRole,
-      ...(formData.academicProgramId ? { academicProgramId: formData.academicProgramId } : {}),
-      ...(formData.campusId ? { campusId: formData.campusId } : {}),
-      ...(formData.semester ? { semester: formData.semester.trim() } : {}),
-      ...(selectedRole === "Invitado"
-        ? { roleAccessCode: "INV-2026" }
-        : formData.roleAccessCode ? { roleAccessCode: formData.roleAccessCode.trim() } : {}),
-      ...((selectedRole === "Estudiante" || selectedRole === "Monitor") && formData.semester
-        ? { semester: Number(formData.semester.trim()) }
-        : {}),
-    };
+    setIsWaiting(false);
 
     try {
-      await onRegister(user);
-    } catch (error: any) {
-      console.error('Error registering user:', error);
-
-      // Mapear ciertas propiedades del backend al frontend
-      const fieldMapping: Record<string, string> = {
-        'nationalId': 'cedula',
-        'academicProgramId': 'academicProgramId',
-        'campusId': 'campusId',
-        'firstName': 'firstName',
-        'lastName': 'lastName',
-        'email': 'email',
-        'phone': 'phone',
-        'semester': 'semester',
-        'roleAccessCode': 'roleAccessCode'
-      };
-
-      if (error instanceof ApiErrorWithFields && error.fieldErrors) {
-        const mappedErrors: Record<string, string> = {};
-        for (const [field, message] of Object.entries(error.fieldErrors)) {
-          const mappedField = fieldMapping[field] || field;
-          mappedErrors[mappedField] = message;
-        }
-        setErrors(mappedErrors);
-        setServerError("Por favor corrige los errores en el formulario");
+      await onRegister(buildCreateUserRequest(cedula, selectedRole, formData), {
+        onWaiting: () => setIsWaiting(true),
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.fieldErrors) {
+        const visibleErrors = mapServerFieldErrors(error.fieldErrors, selectedRole);
+        setErrors(visibleErrors);
+        setServerError(describeServerFieldErrors(error.fieldErrors, visibleErrors));
+        focusFirstInvalid(visibleErrors);
       } else {
-        setServerError(error?.message ?? "Error al registrar usuario. Contactar al administrador.");
+        setServerError('Error al registrar usuario. Contactar al administrador.');
       }
     } finally {
       setIsSubmitting(false);
+      setIsWaiting(false);
     }
   };
 
-  const handleInputChange = (field: string, value: string) => {
+  const handleInputChange = (field: RegistrationField, value: string) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
     if (errors[field]) {
-      setErrors((prev) => ({ ...prev, [field]: "" }));
+      setErrors((prev) => ({ ...prev, [field]: '' }));
     }
   };
 
-  if (step === "role") {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-slate-100 flex items-center justify-center p-6">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="w-full max-w-4xl"
-        >
-          {/* Header */}
-          <div className="text-center mb-8">
-            <div className="inline-flex items-center justify-center w-20 h-20 bg-green-600 rounded-2xl mb-4 shadow-lg shadow-blue-600/30">
-              <UserPlus className="w-10 h-10 text-white" />
-            </div>
-            <h1 className="text-3xl text-slate-900 mb-2">
-              Nuevo Usuario
-            </h1>
-            <p className="text-slate-600">
-              Cedula: {cedula} • Vamos a crear tu perfil
-            </p>
-          </div>
-
-          {/* Role Selection */}
-          <div className="bg-white rounded-2xl shadow-xl p-8 border border-slate-200">
-            <h2 className="text-xl text-slate-900 mb-6">
-              Selecciona Tu Rol
-            </h2>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              {roles.map((role) => {
-                const Icon = role.icon;
-                return (
-                  <motion.button
-                    key={role.value}
-                    onClick={() => handleRoleSelect(role.value)}
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.98 }}
-                    className="p-6 border-2 border-slate-200 rounded-xl hover:border-green-500 transition-all text-left group"
-                  >
-                    <div
-                      className={`w-12 h-12 bg-gradient-to-br ${role.color} rounded-xl flex items-center justify-center mb-4 group-hover:scale-110 transition-transform`}
-                    >
-                      <Icon className="w-6 h-6 text-white" />
-                    </div>
-                    <h3 className="text-lg text-slate-900 mb-1">
-                      {role.label}
-                    </h3>
-                    <p className="text-sm text-slate-600">
-                      {role.description}
-                    </p>
-                  </motion.button>
-                );
-              })}
-            </div>
-          </div>
-        </motion.div>
-      </div>
-    );
+  if (!selectedRole) {
+    return <RoleSelectionStep cedula={cedula} onSelect={handleRoleSelect} onCancel={onCancel} />;
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-slate-100 flex items-center justify-center p-6">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-slate-100 flex items-center justify-center px-4 py-4 md:px-6">
       <motion.div
         initial={{ opacity: 0, x: 20 }}
         animate={{ opacity: 1, x: 0 }}
         className="w-full max-w-2xl"
       >
+        <StepIndicator current={1} />
+
         {/* Header */}
-        <div className="text-center mb-6">
-          <button
-            onClick={() => {
-              setStep("role");
-              setSelectedRole(null);
-              setFormData({ ...initialFormData });
-              setErrors({});
-            }}
-            className="text-green-600 hover:text-blue-700 text-sm mb-4 inline-flex items-center gap-1"
-          >
-            ← Cambiar Rol
-          </button>
-          <h1 className="text-2xl text-slate-900 mb-2">
+        <div className="text-center mb-5">
+          <div className="flex flex-wrap items-center justify-center gap-2 mb-3">
+            <BackButton onClick={onCancel}>Cambiar documento</BackButton>
+            <BackButton
+              onClick={() => {
+                setSelectedRole(null);
+                resetForm();
+              }}
+            >
+              Cambiar Rol
+            </BackButton>
+          </div>
+          <h1 ref={titleRef} tabIndex={-1} className="text-2xl text-slate-900 mb-1 outline-none">
             Completa Tu Perfil
           </h1>
           <p className="text-slate-600">
-            Rol:{" "}
-            <span className="font-medium text-green-600">
-              {selectedRole}
-            </span>{" "}
+            Rol:{' '}
+            <span className="font-medium text-green-700">
+              {roleLabel(selectedRole)}
+            </span>{' '}
             • ID: {cedula}
           </p>
         </div>
@@ -343,13 +174,15 @@ export function RegistrationScreen({
         {/* Registration Form */}
         <form
           onSubmit={handleSubmit}
-          className="bg-white rounded-2xl shadow-xl p-8 border border-slate-200 space-y-6"
+          noValidate
+          className="bg-white rounded-2xl shadow-xl p-6 md:p-8 border border-slate-200 space-y-6"
         >
           {/* Server Error Alert */}
           {serverError && (
             <motion.div
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
+              role="alert"
               className="bg-red-50 border-l-4 border-red-500 p-4 rounded-lg flex gap-3"
             >
               <AlertTriangle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
@@ -367,64 +200,37 @@ export function RegistrationScreen({
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label
-                  htmlFor="firstName"
-                  className="block text-sm text-slate-700 mb-2"
-                >
-                  Nombres <span className="text-red-500">*</span>
-                </label>
+                <FieldLabel htmlFor="firstName" required>
+                  Nombres
+                </FieldLabel>
                 <input
                   type="text"
                   id="firstName"
                   value={formData.firstName}
-                  onChange={(e) =>
-                    handleInputChange(
-                      "firstName",
-                      e.target.value,
-                    )
-                  }
-                  className={`w-full px-4 py-3 bg-slate-50 border-2 rounded-lg transition-all outline-none ${errors.firstName
-                    ? "border-red-300 focus:border-red-500"
-                    : "border-slate-200 focus:border-green-500"
-                    }`}
+                  onChange={(e) => handleInputChange('firstName', e.target.value)}
+                  maxLength={FIELD_MAX_LENGTH.firstName}
+                  autoComplete="off"
+                  {...fieldErrorProps('firstName', errors.firstName)}
+                  className={fieldClass(Boolean(errors.firstName))}
                 />
-                {errors.firstName && (
-                  <p className="text-red-600 text-xs mt-1 flex items-center gap-1">
-                    <AlertCircle className="w-3 h-3" />{" "}
-                    {errors.firstName}
-                  </p>
-                )}
+                <FieldError fieldId="firstName" message={errors.firstName} />
               </div>
 
               <div>
-                <label
-                  htmlFor="lastName"
-                  className="block text-sm text-slate-700 mb-2"
-                >
-                  Apellidos{" "}
-                  <span className="text-red-500">*</span>
-                </label>
+                <FieldLabel htmlFor="lastName" required>
+                  Apellidos
+                </FieldLabel>
                 <input
                   type="text"
                   id="lastName"
                   value={formData.lastName}
-                  onChange={(e) =>
-                    handleInputChange(
-                      "lastName",
-                      e.target.value,
-                    )
-                  }
-                  className={`w-full px-4 py-3 bg-slate-50 border-2 rounded-lg transition-all outline-none ${errors.lastName
-                    ? "border-red-300 focus:border-red-500"
-                    : "border-slate-200 focus:border-green-500"
-                    }`}
+                  onChange={(e) => handleInputChange('lastName', e.target.value)}
+                  maxLength={FIELD_MAX_LENGTH.lastName}
+                  autoComplete="off"
+                  {...fieldErrorProps('lastName', errors.lastName)}
+                  className={fieldClass(Boolean(errors.lastName))}
                 />
-                {errors.lastName && (
-                  <p className="text-red-600 text-xs mt-1 flex items-center gap-1">
-                    <AlertCircle className="w-3 h-3" />{" "}
-                    {errors.lastName}
-                  </p>
-                )}
+                <FieldError fieldId="lastName" message={errors.lastName} />
               </div>
             </div>
           </div>
@@ -436,61 +242,39 @@ export function RegistrationScreen({
             </h3>
             <div className="space-y-4">
               <div>
-                <label
-                  htmlFor="email"
-                  className="block text-sm text-slate-700 mb-2"
-                >
-                  Correo Institucional{" "}
-                  <span className="text-red-500">*</span>
-                </label>
+                <FieldLabel htmlFor="email" required>
+                  Correo Institucional
+                </FieldLabel>
                 <input
                   type="email"
                   id="email"
                   value={formData.email}
                   placeholder="ej., usuario@elpoli.edu.co"
-
-                  onChange={(e) =>
-                    handleInputChange("email", e.target.value)
-                  }
-                  className={`w-full px-4 py-3 bg-slate-50 border-2 rounded-lg transition-all outline-none ${errors.email
-                    ? "border-red-300 focus:border-red-500"
-                    : "border-slate-200 focus:border-green-500"
-                    }`}
+                  onChange={(e) => handleInputChange('email', e.target.value)}
+                  maxLength={FIELD_MAX_LENGTH.email}
+                  autoComplete="off"
+                  {...fieldErrorProps('email', errors.email)}
+                  className={fieldClass(Boolean(errors.email))}
                 />
-                {errors.email && (
-                  <p className="text-red-600 text-xs mt-1 flex items-center gap-1">
-                    <AlertCircle className="w-3 h-3" />{" "}
-                    {errors.email}
-                  </p>
-                )}
+                <FieldError fieldId="email" message={errors.email} />
               </div>
 
               <div>
-                <label
-                  htmlFor="phone"
-                  className="block text-sm text-slate-700 mb-2"
-                >
-                  Teléfono{" "}
-                  <span className="text-red-500">*</span>
-                </label>
+                <FieldLabel htmlFor="phone" required>
+                  Teléfono
+                </FieldLabel>
                 <input
                   type="tel"
+                  inputMode="numeric"
                   id="phone"
                   value={formData.phone}
-                  onChange={(e) =>
-                    handleInputChange("phone", e.target.value)
-                  }
-                  className={`w-full px-4 py-3 bg-slate-50 border-2 rounded-lg transition-all outline-none ${errors.phone
-                    ? "border-red-300 focus:border-red-500"
-                    : "border-slate-200 focus:border-green-500"
-                    }`}
+                  onChange={(e) => handleInputChange('phone', e.target.value)}
+                  maxLength={FIELD_MAX_LENGTH.phone}
+                  autoComplete="off"
+                  {...fieldErrorProps('phone', errors.phone)}
+                  className={fieldClass(Boolean(errors.phone))}
                 />
-                {errors.phone && (
-                  <p className="text-red-600 text-xs mt-1 flex items-center gap-1">
-                    <AlertCircle className="w-3 h-3" />{" "}
-                    {errors.phone}
-                  </p>
-                )}
+                <FieldError fieldId="phone" message={errors.phone} />
               </div>
             </div>
           </div>
@@ -503,112 +287,101 @@ export function RegistrationScreen({
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label htmlFor="campus" className="block text-sm text-slate-700 mb-2">
-                  Sede <span className="text-red-500">*</span>
-                </label>
+                <FieldLabel htmlFor="campus" required>
+                  Sede
+                </FieldLabel>
                 <select
                   id="campus"
                   value={formData.campusId}
                   onChange={(e) => handleInputChange('campusId', e.target.value)}
-                  className={`w-full px-4 py-3 bg-slate-50 border-2 rounded-lg transition-all outline-none ${errors.campusId ? 'border-red-300 focus:border-red-500' : 'border-slate-200 focus:border-green-500'
-                    }`}
+                  {...fieldErrorProps('campus', errors.campusId)}
+                  className={fieldClass(Boolean(errors.campusId))}
                 >
                   <option value="">Selecciona una sede</option>
-                  {campuses.map(c => (
-                    <option key={c.id} value={String(c.id)}>{c.name}</option>
+                  {campuses.items.map((campus) => (
+                    <option key={campus.id} value={String(campus.id)}>{campus.name}</option>
                   ))}
                 </select>
-                {errors.campusId && (
-                  <p className="text-red-600 text-xs mt-1 flex items-center gap-1">
-                    <AlertCircle className="w-3 h-3" /> {errors.campusId}
-                  </p>
-                )}
+                <FieldError fieldId="campus" message={errors.campusId} />
               </div>
 
               <div>
-                <label htmlFor="program" className="block text-sm text-slate-700 mb-2">
-                  Carrera/Programa {((selectedRole === 'Estudiante' || selectedRole === 'Monitor' || selectedRole === 'Profesor') && <span className="text-red-500">*</span>)}
-                </label>
+                <FieldLabel htmlFor="program" required={requiresAcademicProgram(selectedRole)}>
+                  Carrera/Programa
+                </FieldLabel>
                 <select
                   id="program"
                   value={formData.academicProgramId}
                   onChange={(e) => handleInputChange('academicProgramId', e.target.value)}
-                  className={`w-full px-4 py-3 bg-slate-50 border-2 rounded-lg transition-all outline-none ${errors.academicProgramId ? 'border-red-300 focus:border-red-500' : 'border-slate-200 focus:border-green-500'
-                    }`}
+                  {...fieldErrorProps('program', errors.academicProgramId)}
+                  className={fieldClass(Boolean(errors.academicProgramId))}
                 >
                   <option value="">Selecciona un programa</option>
-                  {programs.map(p => (
-                    <option key={p.id} value={String(p.id)}>{p.name}</option>
+                  {programs.items.map((program) => (
+                    <option key={program.id} value={String(program.id)}>{program.name}</option>
                   ))}
                 </select>
-                {errors.academicProgramId && (
-                  <p className="text-red-600 text-xs mt-1 flex items-center gap-1">
-                    <AlertCircle className="w-3 h-3" /> {errors.academicProgramId}
-                  </p>
-                )}
+                <FieldError fieldId="program" message={errors.academicProgramId} />
               </div>
             </div>
 
+            <CatalogNotice catalogs={[campuses, programs]} />
+
             {/* Semester for students/monitors */}
-            {(selectedRole === 'Estudiante' || selectedRole === 'Monitor') && (
+            {requiresSemester(selectedRole) && (
               <div className="mt-4">
-                <label htmlFor="semester" className="block text-sm text-slate-700 mb-2">
-                  Semestre <span className="text-red-500">*</span>
-                </label>
+                <FieldLabel htmlFor="semester" required>
+                  Semestre
+                </FieldLabel>
                 <input
                   id="semester"
                   type="number"
+                  inputMode="numeric"
                   value={formData.semester}
                   onChange={(e) => handleInputChange('semester', e.target.value.replace(/\D/g, ''))}
                   placeholder="ej., 3"
-                  className={`w-full px-4 py-3 bg-slate-50 border-2 rounded-lg transition-all outline-none ${errors.semester ? 'border-red-300 focus:border-red-500' : 'border-slate-200 focus:border-green-500'
-                    }`}
+                  {...fieldErrorProps('semester', errors.semester)}
+                  className={fieldClass(Boolean(errors.semester))}
                 />
-                {errors.semester && (
-                  <p className="text-red-600 text-xs mt-1 flex items-center gap-1">
-                    <AlertCircle className="w-3 h-3" /> {errors.semester}
-                  </p>
-                )}
+                <FieldError fieldId="semester" message={errors.semester} />
               </div>
             )}
 
             {/* Role access code for certain roles (not for Invitado) */}
-            {(selectedRole === 'Profesor' || selectedRole === 'Monitor') && (
+            {requiresAccessCode(selectedRole) && (
               <div className="mt-4">
-                <label htmlFor="roleAccessCode" className="block text-sm text-slate-700 mb-2">
-                  Código de Acceso <span className="text-red-500">*</span>
-                </label>
+                <FieldLabel htmlFor="roleAccessCode" required>
+                  Código de Acceso
+                </FieldLabel>
                 <input
                   id="roleAccessCode"
-                  type="text"
+                  type="password"
                   value={formData.roleAccessCode}
                   onChange={(e) => handleInputChange('roleAccessCode', e.target.value)}
                   placeholder="Código privado"
-                  className={`w-full px-4 py-3 bg-slate-50 border-2 rounded-lg transition-all outline-none ${errors.roleAccessCode ? 'border-red-300 focus:border-red-500' : 'border-slate-200 focus:border-green-500'
-                    }`}
+                  maxLength={FIELD_MAX_LENGTH.roleAccessCode}
+                  // "off" se ignora en campos de contraseña; así el navegador no
+                  // lo trata como una contraseña que guardar o autocompletar.
+                  autoComplete="one-time-code"
+                  {...fieldErrorProps('roleAccessCode', errors.roleAccessCode)}
+                  className={fieldClass(Boolean(errors.roleAccessCode))}
                 />
-                {errors.roleAccessCode && (
-                  <p className="text-red-600 text-xs mt-1 flex items-center gap-1">
-                    <AlertCircle className="w-3 h-3" /> {errors.roleAccessCode}
-                  </p>
-                )}
+                <FieldError fieldId="roleAccessCode" message={errors.roleAccessCode} />
               </div>
             )}
           </div>
 
           {/* Submit Button */}
+          {/* Sigue activo durante el envío (un segundo toque no hace nada): sin gris ni opacidad */}
           <button
             type="submit"
-            disabled={isSubmitting}
-            className={`w-full py-4 rounded-xl transition-all duration-200 flex items-center justify-center gap-2 shadow-lg text-white font-medium ${isSubmitting
-                ? 'bg-slate-400 cursor-not-allowed shadow-slate-400/20'
-                : 'bg-green-600 hover:bg-blue-700 shadow-blue-600/20 hover:shadow-xl hover:shadow-blue-600/30'
-              }`}
+            aria-busy={isSubmitting || undefined}
+            className={`${primaryButtonClass} font-medium ${isSubmitting ? 'cursor-wait' : ''}`}
           >
             {isSubmitting ? (
               <>
                 <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                Registrando...
+                {isWaiting ? MSG_CONNECTING : 'Registrando...'}
               </>
             ) : (
               <>
@@ -622,6 +395,3 @@ export function RegistrationScreen({
     </div>
   );
 }
-
-
-

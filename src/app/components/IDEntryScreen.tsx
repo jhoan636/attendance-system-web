@@ -1,56 +1,78 @@
-import { useState } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent, type Ref } from 'react';
 import { motion } from 'motion/react';
-import { Search, Loader2, CheckCircle2, UserPlus, Shield } from 'lucide-react';
-import logo from '@/assets/logo.png';
-
+import { Search, Loader2, CheckCircle2, UserPlus, AlertCircle } from 'lucide-react';
+import logo from '@/assets/logo.webp';
+import { prewarmCatalogs } from '@/lib/catalogs';
+import { errorId } from '@/lib/forms';
+import { MSG_SEARCHING_DOCUMENT } from '@/lib/messages';
+import { FIELD_MAX_LENGTH, isValidNationalId } from '@/lib/registration';
+import { useScreenStart } from '@/app/hooks/useScreenStart';
+import { primaryButtonClass } from '@/app/components/FormField';
+import { StepIndicator } from '@/app/components/StepIndicator';
 
 interface IDEntryScreenProps {
-  onLookup: (cedula: string, isNewUser: boolean) => void;
+  onLookup: (cedula: string) => void;
   isLoading: boolean;
+  /** Campo de cédula, para devolverle el foco tras un error. */
+  inputRef?: Ref<HTMLInputElement>;
+  /** Avisa de si hay algo escrito en el campo (hay alguien usando el kiosko). */
+  onHasInputChange?: (hasInput: boolean) => void;
 }
 
-export function IDEntryScreen({ onLookup, isLoading }: IDEntryScreenProps) {
+export function IDEntryScreen({ onLookup, isLoading, inputRef, onHasInputChange }: IDEntryScreenProps) {
   const [cedula, setCedula] = useState('');
   const [error, setError] = useState('');
 
-  const validateCedula = (value: string): boolean => {
-    // Validación básica: solo números, 6-12 dígitos
-    const regex = /^\d{6,12}$/;
-    return regex.test(value);
-  };
+  // Vuelve arriba al abrir; el foco lo toma el campo de documento (autoFocus)
+  useScreenStart();
 
-  const handleSubmit = (e: React.FormEvent) => {
+  // Pide los catálogos en segundo plano: despierta la API (puede estar dormida)
+  // mientras la persona teclea y deja la caché lista para las pantallas siguientes.
+  useEffect(() => {
+    prewarmCatalogs();
+  }, []);
+
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (isLoading) return;
     setError('');
 
-    if (!validateCedula(cedula)) {
+    if (!isValidNationalId(cedula)) {
       setError('Por favor ingrese un número de cédula válido (6-12 dígitos)');
+      // El foco vuelve al campo para corregir sin tocar la pantalla
+      e.currentTarget.querySelector<HTMLInputElement>('#cedula')?.focus();
       return;
     }
 
-    onLookup(cedula, false);
+    onLookup(cedula);
   };
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value.replace(/\D/g, ''); // Solo permite dígitos
     setCedula(value);
     setError('');
+    onHasInputChange?.(value !== '');
+    // Si el kiosko llevaba rato sin uso, la caché está vencida y esto vuelve a
+    // despertar la API; con la caché vigente no hace ninguna petición.
+    prewarmCatalogs();
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-slate-100 flex items-center justify-center p-6">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-slate-100 flex items-center justify-center px-6 py-4">
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
         className="w-full max-w-md"
       >
+        <StepIndicator current={1} />
+
         {/* Header */}
-        <div className="text-center mb-8">
+        <div className="text-center mb-6">
           <motion.div
             initial={{ scale: 0.8, opacity: 0 }}
             animate={{ scale: 2, opacity: 1 }}
             transition={{ type: 'spring', stiffness: 180, damping: 18 }}
-            className="flex justify-center mb-4"
+            className="flex justify-center mt-4 mb-4"
           >
             <img
               src={logo}
@@ -68,9 +90,9 @@ export function IDEntryScreen({ onLookup, isLoading }: IDEntryScreenProps) {
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ delay: 0.1 }}
-          className="bg-white rounded-2xl shadow-xl p-8 border border-slate-200"
+          className="bg-white rounded-2xl shadow-xl p-6 md:p-8 border border-slate-200"
         >
-          <form onSubmit={handleSubmit} className="space-y-6">
+          <form onSubmit={handleSubmit} className="space-y-5">
             {/* ID Input */}
             <div>
               <label htmlFor="cedula" className="block text-sm text-slate-700 mb-2">
@@ -78,49 +100,62 @@ export function IDEntryScreen({ onLookup, isLoading }: IDEntryScreenProps) {
               </label>
               <div className="relative">
                 <input
+                  ref={inputRef}
                   type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   id="cedula"
                   value={cedula}
                   onChange={handleInputChange}
                   placeholder="Ingrese su número de cédula"
-                  maxLength={12}
+                  maxLength={FIELD_MAX_LENGTH.nationalId}
+                  autoComplete="off"
                   disabled={isLoading}
-                  className={`w-full px-4 py-4 pr-12 bg-slate-50 border-2 rounded-xl text-lg transition-all outline-none ${error
-                    ? 'border-red-300 focus:border-red-500 focus:ring-4 focus:ring-red-100'
-                    : 'border-slate-200 focus:border-green-500 focus:ring-1 focus:ring-green-200'
-                    } ${isLoading ? 'opacity-50 cursor-not-allowed' : ''}`}
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? errorId('cedula') : 'cedula-help'}
+                  className={`w-full px-4 py-4 pr-12 bg-slate-50 border-2 rounded-xl text-lg transition-colors ${error
+                    ? 'border-red-600'
+                    : 'border-slate-500 focus:border-green-700'
+                    } ${isLoading ? 'cursor-not-allowed' : ''}`}
                   autoFocus
                 />
                 <div className="absolute right-4 top-1/2 -translate-y-1/2">
                   {isLoading ? (
-                    <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+                    <Loader2 className="w-5 h-5 text-green-700 animate-spin" />
                   ) : (
-                    <Search className="w-5 h-5 text-slate-400" />
+                    <Search className="w-5 h-5 text-slate-500" />
                   )}
                 </div>
               </div>
-              {error && (
+              {/* El error ocupa el lugar de la ayuda: dicen lo mismo y no se apilan */}
+              {error ? (
                 <motion.p
+                  id={errorId('cedula')}
+                  role="alert"
                   initial={{ opacity: 0, y: -10 }}
                   animate={{ opacity: 1, y: 0 }}
-                  className="text-red-600 text-sm mt-2"
+                  className="text-red-600 text-base mt-2 flex items-start gap-2"
                 >
-                  {error}
+                  <AlertCircle className="w-5 h-5 mt-0.5 flex-shrink-0" aria-hidden="true" />
+                  <span>{error}</span>
                 </motion.p>
+              ) : (
+                <p id="cedula-help" className="text-slate-500 text-xs mt-2">
+                  Formato: 6-12 dígitos (solo números)
+                </p>
               )}
-              <p className="text-slate-500 text-xs mt-2">Formato: 6-12 dígitos (solo números)</p>
             </div>
 
             {/* Submit Button */}
             <button
               type="submit"
-              disabled={!cedula || isLoading}
-              className="w-full bg-green-600 hover:bg-green-700 text-white py-4 rounded-xl transition-all duration-200 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-lg shadow-emerald-600/20 hover:shadow-xl hover:shadow-emerald-600/30"
+              aria-busy={isLoading || undefined}
+              className={primaryButtonClass}
             >
               {isLoading ? (
                 <>
                   <Loader2 className="w-5 h-5 " />
-                  Consultando base de datos...
+                  {MSG_SEARCHING_DOCUMENT}
                 </>
               ) : (
                 <>
@@ -132,7 +167,7 @@ export function IDEntryScreen({ onLookup, isLoading }: IDEntryScreenProps) {
           </form>
 
           {/* Info Cards */}
-          <div className="mt-8 pt-6 border-t border-slate-200">
+          <div className="mt-6 pt-5 border-t border-slate-200">
             <p className="text-slate-600 text-sm mb-3">¿Qué sucede ahora?</p>
             <div className="space-y-3">
               <div className="flex items-start gap-3">
@@ -158,8 +193,8 @@ export function IDEntryScreen({ onLookup, isLoading }: IDEntryScreenProps) {
         </motion.div>
 
         {/* Footer */}
-        <p className="text-center text-slate-500 text-xs mt-6">
-          Control de asistencia • Plataforma Educativa - Politécnico Jaime isaza Cadavid
+        <p className="text-center text-slate-600 text-xs mt-5">
+          Control de asistencia • Plataforma Educativa - Politécnico Jaime Isaza Cadavid
         </p>
       </motion.div>
     </div>
