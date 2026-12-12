@@ -43,7 +43,10 @@ interface RegistrationScreenProps {
    * errores los muestra quien implementa esta función.
    */
   onRegister: (request: CreateUserRequest, options: RequestOptions) => Promise<void>;
-  /** Vuelve a la pantalla de documento (la cédula escrita no era la correcta). */
+  /**
+   * Vuelve a la pantalla de documento desde el paso de elegir rol. Desde los
+   * datos solo se vuelve un paso: a elegir rol.
+   */
   onCancel: () => void;
 }
 
@@ -148,8 +151,7 @@ export function RegistrationScreen({ cedula, onRegister, onCancel }: Registratio
 
         {/* Header */}
         <div className="text-center mb-5">
-          <div className="flex flex-wrap items-center justify-center gap-2 mb-3">
-            <BackButton onClick={onCancel}>Cambiar documento</BackButton>
+          <div className="mb-3">
             <BackButton
               onClick={() => {
                 setSelectedRole(null);

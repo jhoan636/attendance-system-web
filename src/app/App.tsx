@@ -141,6 +141,14 @@ export default function App() {
     );
   };
 
+  // Desde la sesión se vuelve un solo paso: al perfil. Quien acaba de
+  // registrarse ya existe en la API, así que también vuelve a su perfil.
+  const handleBackToProfile = () => {
+    setFlow((current) =>
+      current.step === 'session-entry' ? { step: 'profile-loaded', user: current.user } : current,
+    );
+  };
+
   // Handle session data submission using backend DTO
   const handleSessionSubmit = async (request: AttendanceRequest) => {
     if (flow.step !== 'session-entry' || isLoading) return;
@@ -220,7 +228,7 @@ export default function App() {
         <SessionEntryScreen
           user={flow.user}
           onSubmit={handleSessionSubmit}
-          onCancel={resetFlow}
+          onBack={handleBackToProfile}
         />
       );
       break;

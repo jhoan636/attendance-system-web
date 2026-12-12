@@ -38,8 +38,8 @@ interface SessionEntryScreenProps {
   user: User;
   /** Envía la asistencia; quien lo implementa muestra la espera y los errores. */
   onSubmit: (request: AttendanceRequest) => void;
-  /** Vuelve a la pantalla de documento sin registrar la asistencia. */
-  onCancel: () => void;
+  /** Vuelve al paso anterior (el perfil) sin registrar la asistencia. */
+  onBack: () => void;
 }
 
 const labels = {
@@ -56,7 +56,7 @@ const DURATION_OPTIONS: readonly ChoiceOption[] = [
 /** Campos que se validan, en el orden en que aparecen en pantalla. */
 const VALIDATED_FIELDS = ['serviceTypeId', 'estimatedHours'] as const;
 
-export function SessionEntryScreen({ user, onSubmit, onCancel }: SessionEntryScreenProps) {
+export function SessionEntryScreen({ user, onSubmit, onBack }: SessionEntryScreenProps) {
   const [formData, setFormData] = useState<SessionForm>(EMPTY_SESSION_FORM);
   const [errors, setErrors] = useState<SessionErrors>({});
   // La persona eligió «Otro» en la duración: se muestra el campo de horas
@@ -115,7 +115,7 @@ export function SessionEntryScreen({ user, onSubmit, onCancel }: SessionEntryScr
         {/* Header */}
         <div className="text-center mb-5">
           <div className="mb-3">
-            <BackButton onClick={onCancel}>Cambiar documento</BackButton>
+            <BackButton onClick={onBack}>Volver al perfil</BackButton>
           </div>
           <div className="inline-flex items-center justify-center w-16 h-16 bg-green-600 rounded-2xl mb-2 shadow-lg shadow-green-600/30">
             <Clock className="w-8 h-8 text-white" />
